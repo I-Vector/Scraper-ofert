@@ -108,6 +108,7 @@ Oceń poniższą ofertę na podstawie kryteriów użytkownika.
 ZASADY OCENY:
 1. ZASADA BEZWZGLĘDNA: Przeanalizuj po kolei WYMOGI OBOWIĄZKOWE. Jeśli oferta NIE SPEŁNIA chociaż JEDNEGO wymogu obowiązkowego, ustaw wartość "score" na 0 (słownie: ZERO PROCENT).
 2. Jeśli WSZYSTKIE wymogi obowiązkowe są spełnione: przyznaj punktację od 1 do 100 procent ("score") na podstawie tego, ile i jak ważne ZALETY zostały spełnione w ofercie.
+3. Pole "score" MUSI być liczbą całkowitą od 0 do 100, bez znaku %, tekstu, wartości null ani innych znaków. Gdy nie da się ustalić oceny, zwróć 0.
 
 Odpowiedz WYŁĄCZNIE poprawnym obiektem JSON o następującej strukturze:
 {{
@@ -125,6 +126,15 @@ Odpowiedz WYŁĄCZNIE poprawnym obiektem JSON o następującej strukturze:
             temperature=0.1,
         )
         result = json.loads(response.choices[0].message.content)
+        score = result.get("score")
+        if isinstance(score, bool):
+            score = 0
+        else:
+            try:
+                score = int(float(str(score).strip().replace("%", "")))
+            except (TypeError, ValueError, OverflowError):
+                score = 0
+        result["score"] = max(0, min(score, 100))
         return result
     except Exception as e:
         return {
@@ -210,23 +220,157 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Sorter Oferty Pracy AI (Wersja z zakładkami)")
-        self.resize(1050, 700)
+        self.setWindowTitle("Sorter ofert pracy")
+        self.resize(1120, 760)
+        self.setStyleSheet(
+            """
+            QWidget {
+                color: #1e293b;
+                font-family: "Segoe UI";
+                font-size: 10pt;
+            }
+            QMainWindow {
+                background: #f3f6fb;
+            }
+            QLabel#appTitle {
+                color: #172554;
+                font-size: 22pt;
+                font-weight: 700;
+            }
+            QLabel#appSubtitle {
+                color: #64748b;
+                font-size: 10pt;
+            }
+            QLabel#sectionDescription {
+                color: #475569;
+                padding: 2px 2px 6px;
+            }
+            QTabWidget::pane {
+                background: #ffffff;
+                border: 1px solid #dce4f0;
+                border-radius: 12px;
+                top: -1px;
+            }
+            QTabBar::tab {
+                background: transparent;
+                color: #64748b;
+                border: none;
+                border-bottom: 3px solid transparent;
+                padding: 12px 16px;
+                margin-right: 5px;
+                font-weight: 600;
+            }
+            QTabBar::tab:selected {
+                color: #315fea;
+                border-bottom-color: #315fea;
+            }
+            QTabBar::tab:hover:!selected {
+                color: #334155;
+                background: #e9eef7;
+                border-top-left-radius: 7px;
+                border-top-right-radius: 7px;
+            }
+            QTextEdit {
+                background: #ffffff;
+                border: 1px solid #d7e0ed;
+                border-radius: 9px;
+                padding: 10px;
+                selection-background-color: #cddaff;
+            }
+            QTextEdit:focus {
+                border: 1px solid #6688f5;
+            }
+            QPushButton#primaryButton {
+                color: #ffffff;
+                background: #315fea;
+                border: none;
+                border-radius: 9px;
+                padding: 10px 16px;
+                font-weight: 700;
+            }
+            QPushButton#primaryButton:hover {
+                background: #254ed0;
+            }
+            QPushButton#primaryButton:pressed {
+                background: #1e40af;
+            }
+            QPushButton#primaryButton:disabled {
+                color: #e2e8f0;
+                background: #94a3b8;
+            }
+            QProgressBar {
+                color: #334155;
+                background: #e8edf5;
+                border: none;
+                border-radius: 8px;
+                min-height: 18px;
+                text-align: center;
+                font-weight: 600;
+            }
+            QProgressBar::chunk {
+                background: #315fea;
+                border-radius: 8px;
+            }
+            QLabel#statusLabel {
+                color: #334155;
+                background: #e8edf5;
+                border-radius: 8px;
+                padding: 7px 10px;
+            }
+            QTableWidget {
+                background: #ffffff;
+                alternate-background-color: #f8fafd;
+                border: 1px solid #dce4f0;
+                border-radius: 9px;
+                gridline-color: #edf1f7;
+                selection-background-color: #e5ecff;
+                selection-color: #1e293b;
+            }
+            QTableWidget::item {
+                padding: 8px;
+                border-bottom: 1px solid #edf1f7;
+            }
+            QHeaderView::section {
+                color: #475569;
+                background: #f8fafd;
+                border: none;
+                border-bottom: 1px solid #dce4f0;
+                padding: 10px 8px;
+                font-weight: 700;
+            }
+            """
+        )
 
         self.offers_data = []
 
         main_widget = QWidget()
         self.setCentralWidget(main_widget)
         main_layout = QVBoxLayout(main_widget)
+        main_layout.setContentsMargins(22, 18, 22, 20)
+        main_layout.setSpacing(14)
+
+        header_layout = QVBoxLayout()
+        header_layout.setSpacing(2)
+        title = QLabel("Sorter ofert pracy")
+        title.setObjectName("appTitle")
+        subtitle = QLabel("Analizuj oferty i wybieraj te najlepiej dopasowane.")
+        subtitle.setObjectName("appSubtitle")
+        header_layout.addWidget(title)
+        header_layout.addWidget(subtitle)
+        main_layout.addLayout(header_layout)
 
         self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
 
         self.tab_reqs = QWidget()
         reqs_layout = QVBoxLayout(self.tab_reqs)
+        reqs_layout.setContentsMargins(16, 16, 16, 16)
+        reqs_layout.setSpacing(12)
         lbl_reqs_info = QLabel(
             "<b>Wpisz wymogi obowiązkowe (Must-Have).</b><br>"
             "<i>Niedopełnienie któregokolwiek z tych punktów skutkuje wartością 0% dla oferty.</i>"
         )
+        lbl_reqs_info.setObjectName("sectionDescription")
         reqs_layout.addWidget(lbl_reqs_info)
         self.txt_requirements = QTextEdit()
         self.txt_requirements.setPlainText(load_saved_text(REQUIREMENTS_FILE))
@@ -241,10 +385,13 @@ class MainWindow(QMainWindow):
 
         self.tab_prefs = QWidget()
         prefs_layout = QVBoxLayout(self.tab_prefs)
+        prefs_layout.setContentsMargins(16, 16, 16, 16)
+        prefs_layout.setSpacing(12)
         lbl_prefs_info = QLabel(
             "<b>Wpisz preferencje/zalety (Nice-to-Have).</b><br>"
             "<i>Na podstawie poniższych punktów oferta spełniająca wymogi otrzyma ocenę od 1% do 100%.</i>"
         )
+        lbl_prefs_info.setObjectName("sectionDescription")
         prefs_layout.addWidget(lbl_prefs_info)
         self.txt_preferences = QTextEdit()
         self.txt_preferences.setPlainText(load_saved_text(PREFERENCES_FILE))
@@ -259,20 +406,23 @@ class MainWindow(QMainWindow):
 
         self.tab_results = QWidget()
         results_layout = QVBoxLayout(self.tab_results)
+        results_layout.setContentsMargins(16, 16, 16, 16)
+        results_layout.setSpacing(12)
 
         top_bar = QHBoxLayout()
-        self.btn_start = QPushButton("🚀 Rozpocznij analizę ofert")
-        self.btn_start.setStyleSheet(
-            "font-weight: bold; font-size: 13px; padding: 6px;"
-        )
+        top_bar.setSpacing(12)
+        self.btn_start = QPushButton("Rozpocznij analizę ofert")
+        self.btn_start.setObjectName("primaryButton")
+        self.btn_start.setMinimumHeight(42)
         self.btn_start.clicked.connect(self.start_analysis)
         top_bar.addWidget(self.btn_start)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
-        top_bar.addWidget(self.progress_bar)
+        top_bar.addWidget(self.progress_bar, 1)
 
         self.lbl_status = QLabel("Gotowy")
+        self.lbl_status.setObjectName("statusLabel")
         top_bar.addWidget(self.lbl_status)
         results_layout.addLayout(top_bar)
 
@@ -284,9 +434,26 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(
             ["Dopasowanie (%)", "Tytuł / Zródło", "Wymogi spełnione?", "Typ"]
         )
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(42)
         self.table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.Stretch
+            0, QHeaderView.ResizeMode.ResizeToContents
         )
+        self.table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        self.table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.Interactive
+        )
+        self.table.horizontalHeader().setSectionResizeMode(
+            3, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.table.setColumnWidth(2, 260)
         self.table.itemSelectionChanged.connect(self.show_details)
         self.table.doubleClicked.connect(self.open_source)
         results_layout.addWidget(self.table)
@@ -319,7 +486,7 @@ class MainWindow(QMainWindow):
         prefs = self.txt_preferences.toPlainText().strip()
 
         if not reqs:
-            self.lbl_status.setText("⚠️ Wpisz przynajmniej jeden wymóg!")
+            self.lbl_status.setText("Wpisz przynajmniej jeden wymóg!")
             self.tabs.setCurrentIndex(0)
             return
 
@@ -368,6 +535,7 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, 1, title_item)
             self.table.setItem(row, 2, reqs_item)
             self.table.setItem(row, 3, type_item)
+        self.table.resizeRowsToContents()
 
     def show_details(self):
         selected_rows = self.table.selectedIndexes()
