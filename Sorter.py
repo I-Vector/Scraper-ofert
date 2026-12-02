@@ -3,9 +3,9 @@ import os
 import sys
 import webbrowser
 from bs4 import BeautifulSoup
+from dotenv import load_dotenv
 from openai import OpenAI
 from pypdf import PdfReader
-from dotenv import load_dotenv
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
@@ -15,24 +15,35 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QProgressBar,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 OUTPUT_DIR = "pobrane_pdfy"
+TXT_FILE = "linki.txt"
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+REQUIREMENTS_FILE = os.path.join(APP_DIR, "wymagania.txt")
+PREFERENCES_FILE = os.path.join(APP_DIR, "preferencje.txt")
+
+load_dotenv(os.path.join(APP_DIR, ".env"))
 
 
-def load_text_file(filepath):
-    if os.path.exists(filepath):
-        with open(filepath, "r", encoding="utf-8") as f:
-            return f.read().strip()
-    return ""
+def load_saved_text(path):
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            return file.read()
+    except FileNotFoundError:
+        return ""
+
+
+def save_text_file(path, text):
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(text)
 
 
 def extract_text_from_pdf(pdf_path):
@@ -51,18 +62,23 @@ def extract_text_from_pdf(pdf_path):
 
 def extract_text_from_url(url):
     try:
+        import time
         import requests
 
-        res = requests.get(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-            },
-            timeout=10,
-        )
-        res.raise_for_status()
-        soup = BeautifulSoup(res.text, "html.parser")
+        time.sleep(1)
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7",
+        }
+        res = requests.get(url, headers=headers, timeout=15)
+        if res.status_code != 200:
+            return ""
 
+        soup = BeautifulSoup(res.text, "html.parser")
         for tag in soup(["script", "style", "nav", "footer", "header"]):
             tag.decompose()
         return soup.get_text(separator=" ", strip=True)
@@ -77,23 +93,28 @@ def evaluate_offer_with_ai(client, offer_text, requirements, preferences):
     )
 
     prompt = f"""
-Przeanalizuj poniższą ofertę pracy na podstawie wymagań obowiązkowych oraz preferencji.
+Jesteś rygorystycznym rekruterem i analitykiem ofert pracy. 
+Oceń poniższą ofertę na podstawie kryteriów użytkownika.
 
---- WYMAGANIA OBOWIĄZKOWE ---
+--- WYMOGI OBOWIĄZKOWE (MUST-HAVE) ---
 {requirements}
 
---- PREFERENCJE (MILE WIDZIANE) ---
+--- ZALETY (NICE-TO-HAVE) ---
 {preferences}
 
 --- TREŚĆ OFERTY ---
 {offer_text_clean}
 
+ZASADY OCENY:
+1. ZASADA BEZWZGLĘDNA: Przeanalizuj po kolei WYMOGI OBOWIĄZKOWE. Jeśli oferta NIE SPEŁNIA chociaż JEDNEGO wymogu obowiązkowego, ustaw wartość "score" na 0 (słownie: ZERO PROCENT).
+2. Jeśli WSZYSTKIE wymogi obowiązkowe są spełnione: przyznaj punktację od 1 do 100 procent ("score") na podstawie tego, ile i jak ważne ZALETY zostały spełnione w ofercie.
+
 Odpowiedz WYŁĄCZNIE poprawnym obiektem JSON o następującej strukturze:
 {{
     "title": "Tytuł oferty lub nazwa stanowiska",
     "score": 85,
-    "must_haves_met": "Krótkie opisanie które wymagania obowiązkowe są spełnione",
-    "summary": "Podsumowanie w 2-3 zdaniach (zalety, wady, kluczowe technologie)"
+    "must_haves_met": "TAK (jeśli spełnione wszystkie) lub NIE (wskazać którego wymogu brakuje)",
+    "summary": "Podsumowanie w 2-3 zdaniach (dlaczego przyznano taki wynik % oraz jakie zalety/wymogi zostały wykryte)"
 }}
 """
     try:
@@ -101,7 +122,7 @@ Odpowiedz WYŁĄCZNIE poprawnym obiektem JSON o następującej strukturze:
             model="openai/gpt-oss-120b",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"},
-            temperature=0.2,
+            temperature=0.1,
         )
         result = json.loads(response.choices[0].message.content)
         return result
@@ -109,7 +130,7 @@ Odpowiedz WYŁĄCZNIE poprawnym obiektem JSON o następującej strukturze:
         return {
             "title": "Błąd analizy",
             "score": 0,
-            "must_haves_met": "Brak",
+            "must_haves_met": "Błąd API",
             "summary": f"Błąd komunikacji z Groq API: {e}",
         }
 
@@ -119,13 +140,17 @@ class WorkerThread(QThread):
     offer_processed = Signal(dict)
     finished_all = Signal()
 
+    def __init__(self, requirements, preferences, api_key):
+        super().__init__()
+        self.requirements = requirements
+        self.preferences = preferences
+        self.api_key = api_key
+
     def run(self):
         client = OpenAI(
             base_url="https://api.groq.com/openai/v1",
-            api_key=os.environ["GROQ_API_KEY"],
+            api_key=self.api_key,
         )
-        reqs = load_text_file("wymagania.txt")
-        prefs = load_text_file("preferencje.txt")
 
         tasks = []
 
@@ -136,7 +161,19 @@ class WorkerThread(QThread):
                         {"type": "pdf", "path": os.path.join(OUTPUT_DIR, f)}
                     )
 
+        if os.path.exists(TXT_FILE):
+            with open(TXT_FILE, "r", encoding="utf-8") as f:
+                for line in f:
+                    url = line.strip()
+                    if url:
+                        tasks.append({"type": "url", "path": url})
+
         total = len(tasks)
+
+        if total == 0:
+            self.progress.emit(0, 0, "Brak ofert do analizy!")
+            self.finished_all.emit()
+            return
 
         for idx, task in enumerate(tasks, start=1):
             if task["type"] == "pdf":
@@ -149,9 +186,17 @@ class WorkerThread(QThread):
             self.progress.emit(idx, total, f"Analizowanie: {source_name}")
 
             if not text:
-                continue
+                eval_res = {
+                    "title": source_name,
+                    "score": 0,
+                    "must_haves_met": "Brak tekstu",
+                    "summary": "Nie udało się pobrać tekstu ze źródła.",
+                }
+            else:
+                eval_res = evaluate_offer_with_ai(
+                    client, text, self.requirements, self.preferences
+                )
 
-            eval_res = evaluate_offer_with_ai(client, text, reqs, prefs)
             eval_res["source_type"] = task["type"]
             eval_res["path"] = task["path"]
             eval_res["source_name"] = source_name
@@ -165,17 +210,61 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Sorter Oferty Pracy AI")
-        self.resize(1000, 650)
+        self.setWindowTitle("Sorter Oferty Pracy AI (Wersja z zakładkami)")
+        self.resize(1050, 700)
 
         self.offers_data = []
 
         main_widget = QWidget()
         self.setCentralWidget(main_widget)
-        layout = QVBoxLayout(main_widget)
+        main_layout = QVBoxLayout(main_widget)
+
+        self.tabs = QTabWidget()
+
+        self.tab_reqs = QWidget()
+        reqs_layout = QVBoxLayout(self.tab_reqs)
+        lbl_reqs_info = QLabel(
+            "<b>Wpisz wymogi obowiązkowe (Must-Have).</b><br>"
+            "<i>Niedopełnienie któregokolwiek z tych punktów skutkuje wartością 0% dla oferty.</i>"
+        )
+        reqs_layout.addWidget(lbl_reqs_info)
+        self.txt_requirements = QTextEdit()
+        self.txt_requirements.setPlainText(load_saved_text(REQUIREMENTS_FILE))
+        self.txt_requirements.setPlaceholderText(
+            "- Znajomość języka polskiego lub angielskiego\n"
+            "- Praca w Poznaniu lub 100% zdalnie\n"
+            "- Min. 1/2 etatu\n"
+            "- Znajomość Pythona / SQL"
+        )
+        reqs_layout.addWidget(self.txt_requirements)
+        self.tabs.addTab(self.tab_reqs, "1. Wymogi (Obowiązkowe)")
+
+        self.tab_prefs = QWidget()
+        prefs_layout = QVBoxLayout(self.tab_prefs)
+        lbl_prefs_info = QLabel(
+            "<b>Wpisz preferencje/zalety (Nice-to-Have).</b><br>"
+            "<i>Na podstawie poniższych punktów oferta spełniająca wymogi otrzyma ocenę od 1% do 100%.</i>"
+        )
+        prefs_layout.addWidget(lbl_prefs_info)
+        self.txt_preferences = QTextEdit()
+        self.txt_preferences.setPlainText(load_saved_text(PREFERENCES_FILE))
+        self.txt_preferences.setPlaceholderText(
+            "- Praca w trybie hybrydowym / zdalnym\n"
+            "- Podane widełki płacowe\n"
+            "- Pakiet medyczny i karta sportowa\n"
+            "- Możliwość rozwoju w obszarze Data Science"
+        )
+        prefs_layout.addWidget(self.txt_preferences)
+        self.tabs.addTab(self.tab_prefs, "2. Zalety (Punktowane)")
+
+        self.tab_results = QWidget()
+        results_layout = QVBoxLayout(self.tab_results)
 
         top_bar = QHBoxLayout()
-        self.btn_start = QPushButton("Rozpocznij analizę ofert")
+        self.btn_start = QPushButton("🚀 Rozpocznij analizę ofert")
+        self.btn_start.setStyleSheet(
+            "font-weight: bold; font-size: 13px; padding: 6px;"
+        )
         self.btn_start.clicked.connect(self.start_analysis)
         top_bar.addWidget(self.btn_start)
 
@@ -185,42 +274,68 @@ class MainWindow(QMainWindow):
 
         self.lbl_status = QLabel("Gotowy")
         top_bar.addWidget(self.lbl_status)
-        layout.addLayout(top_bar)
+        results_layout.addLayout(top_bar)
+
+        self.txt_requirements.textChanged.connect(self.save_criteria)
+        self.txt_preferences.textChanged.connect(self.save_criteria)
 
         self.table = QTableWidget()
         self.table.setColumnCount(4)
         self.table.setHorizontalHeaderLabels(
-            ["Dopasowanie (%)", "Tytuł / Zródło", "Wymagania", "Typ"]
+            ["Dopasowanie (%)", "Tytuł / Zródło", "Wymogi spełnione?", "Typ"]
         )
         self.table.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.Stretch
         )
         self.table.itemSelectionChanged.connect(self.show_details)
         self.table.doubleClicked.connect(self.open_source)
-        layout.addWidget(self.table)
+        results_layout.addWidget(self.table)
 
         self.details_text = QTextEdit()
         self.details_text.setReadOnly(True)
         self.details_text.setPlaceholderText(
-            "Wybierz ofertę z tabeli, aby zobaczyć podsumowanie AI...\n(Kliknij dwukrotnie w wiersz, aby otworzyć plik/stronę)"
+            "Wybierz ofertę z tabeli, aby zobaczyć podsumowanie oceny..."
         )
-        self.details_text.setMaximumHeight(150)
-        layout.addWidget(self.details_text)
+        self.details_text.setMaximumHeight(160)
+        results_layout.addWidget(self.details_text)
+
+        self.tabs.addTab(self.tab_results, "3. Wyniki i Analiza")
+
+        main_layout.addWidget(self.tabs)
+
+    def save_criteria(self):
+        try:
+            save_text_file(
+                REQUIREMENTS_FILE, self.txt_requirements.toPlainText()
+            )
+            save_text_file(
+                PREFERENCES_FILE, self.txt_preferences.toPlainText()
+            )
+        except OSError as error:
+            self.lbl_status.setText(f"Błąd zapisu kryteriów: {error}")
 
     def start_analysis(self):
-        if not os.environ.get("GROQ_API_KEY"):
-            QMessageBox.warning(
-                self,
-                "Brak klucza API",
-                "Uzupełnij GROQ_API_KEY w lokalnym pliku .env.",
+        reqs = self.txt_requirements.toPlainText().strip()
+        prefs = self.txt_preferences.toPlainText().strip()
+
+        if not reqs:
+            self.lbl_status.setText("⚠️ Wpisz przynajmniej jeden wymóg!")
+            self.tabs.setCurrentIndex(0)
+            return
+
+        api_key = os.getenv("GROQ_API_KEY")
+        if not api_key:
+            self.lbl_status.setText(
+                "Brak GROQ_API_KEY. Uzupełnij plik .env obok Sorter.py."
             )
             return
 
         self.btn_start.setEnabled(False)
         self.table.setRowCount(0)
         self.offers_data.clear()
+        self.tabs.setCurrentIndex(2)  
 
-        self.worker = WorkerThread()
+        self.worker = WorkerThread(reqs, prefs, api_key)
         self.worker.progress.connect(self.update_progress)
         self.worker.offer_processed.connect(self.add_offer_to_table)
         self.worker.finished_all.connect(self.analysis_finished)
@@ -233,16 +348,20 @@ class MainWindow(QMainWindow):
 
     def add_offer_to_table(self, offer):
         self.offers_data.append(offer)
-
         self.offers_data.sort(key=lambda x: x.get("score", 0), reverse=True)
 
         self.table.setRowCount(len(self.offers_data))
         for row, item in enumerate(self.offers_data):
-            score_item = QTableWidgetItem(f"{item.get('score', 0)}%")
+            score = item.get("score", 0)
+            score_item = QTableWidgetItem(f"{score}%")
+
+            if score == 0:
+                score_item.setToolTip("Oferta odrzucona (brak wymogu)")
+
             title_item = QTableWidgetItem(
                 item.get("title", item["source_name"])
             )
-            reqs_item = QTableWidgetItem(item.get("must_haves_met", "-"))
+            reqs_item = QTableWidgetItem(str(item.get("must_haves_met", "-")))
             type_item = QTableWidgetItem(item.get("source_type", "").upper())
 
             self.table.setItem(row, 0, score_item)
@@ -257,9 +376,11 @@ class MainWindow(QMainWindow):
         row = selected_rows[0].row()
         offer = self.offers_data[row]
 
-        details = f"<b>{offer.get('title')}</b> (Dopasowanie: {offer.get('score')}%)<br>"
-        details += f"<b>Zgodność z wymaganiami:</b> {offer.get('must_haves_met')}<br><br>"
-        details += f"<b>Podsumowanie AI:</b><br>{offer.get('summary')}<br><br>"
+        details = f"<b>{offer.get('title')}</b> (Ocena dopasowania: {offer.get('score')}%)<br>"
+        details += (
+            f"<b>Wymogi obowiązkowe:</b> {offer.get('must_haves_met')}<br><br>"
+        )
+        details += f"<b>Uzasadnienie AI:</b><br>{offer.get('summary')}<br><br>"
         details += f"<i>Ścieżka/URL: {offer.get('path')}</i>"
         self.details_text.setHtml(details)
 
